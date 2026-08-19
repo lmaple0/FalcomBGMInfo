@@ -41,6 +41,7 @@ find_package(yaml-cpp CONFIG REQUIRED)
 find_package(minhook CONFIG REQUIRED)
 find_package(directx-headers CONFIG REQUIRED)
 find_package(directxtk CONFIG REQUIRED)
+find_package(directxtex CONFIG REQUIRED)
 
 # --- Define Your DLL Target ---
 add_library(FalcomModernBGMInfo SHARED
@@ -71,6 +72,7 @@ target_link_libraries(FalcomModernBGMInfo PRIVATE
         minhook::minhook
         Microsoft::DirectX-Headers
         Microsoft::DirectXTK
+        Microsoft::DirectXTex
 
         shlwapi
         comctl32

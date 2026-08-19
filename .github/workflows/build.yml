@@ -38,7 +38,7 @@ jobs:
       - name: Install vcpkg dependencies
         shell: bash
         run: |
-          "${VCPKG_ROOT}/vcpkg" install yaml-cpp minhook directx-headers directxtk --triplet ${{ matrix.triplet }}
+          "${VCPKG_ROOT}/vcpkg" install yaml-cpp minhook directx-headers directxtk directxtex --triplet ${{ matrix.triplet }}
 
       - name: Configure CMake
         shell: bash
