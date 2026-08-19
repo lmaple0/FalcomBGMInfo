@@ -1,0 +1,63 @@
+name: Build FalcomModernBGMInfo DLL
+
+on:
+  push:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: windows-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x64
+            cmake_arch: x64
+            triplet: x64-windows-static
+          - arch: x86
+            cmake_arch: Win32
+            triplet: x86-windows-static
+    env:
+      FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: "true"
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Setup MSVC
+        uses: microsoft/setup-msbuild@v2
+
+      - name: Setup vcpkg
+        shell: bash
+        run: |
+          VCPKG_ROOT="${GITHUB_WORKSPACE}/vcpkg"
+          git clone --depth 1 https://github.com/microsoft/vcpkg.git "${VCPKG_ROOT}"
+          "${VCPKG_ROOT}/bootstrap-vcpkg.bat"
+          echo "VCPKG_ROOT=${VCPKG_ROOT}" >> $GITHUB_ENV
+
+      - name: Install vcpkg dependencies
+        shell: bash
+        run: |
+          "${VCPKG_ROOT}/vcpkg" install yaml-cpp minhook directx-headers directxtk --triplet ${{ matrix.triplet }}
+
+      - name: Configure CMake
+        shell: bash
+        run: |
+          cmake -B build -S src/FalcomModernBGMInfo -A ${{ matrix.cmake_arch }} -DCMAKE_TOOLCHAIN_FILE="${VCPKG_ROOT}/scripts/buildsystems/vcpkg.cmake" -DVCPKG_TARGET_TRIPLET=${{ matrix.triplet }} -DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded
+
+      - name: Build
+        run: cmake --build build --config Release
+
+      - name: Stage DLL
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path dist | Out-Null
+          Copy-Item build\Release\FalcomModernBGMInfo.dll dist\winmm.dll
+          Get-Item dist\winmm.dll | Format-List FullName, Length
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: FalcomModernBGMInfo-${{ matrix.arch }}-Release
+          path: dist/winmm.dll
+          retention-days: 30
