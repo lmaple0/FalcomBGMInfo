@@ -75,5 +75,11 @@ target_link_libraries(FalcomModernBGMInfo PRIVATE
         shlwapi
         comctl32
         d3d11
+        dxgi
         winmm
 )
+
+if(MSVC)
+  target_link_libraries(FalcomModernBGMInfo PRIVATE delayimp)
+  target_link_options(FalcomModernBGMInfo PRIVATE "/DELAYLOAD:d3d11.dll" "/DELAYLOAD:dxgi.dll")
+endif()
