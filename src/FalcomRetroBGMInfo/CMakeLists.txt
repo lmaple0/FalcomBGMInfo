@@ -5,6 +5,7 @@ set(CMAKE_CXX_STANDARD 17)
 
 if(MSVC)
     set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded")
+    add_compile_options(/utf-8)
 endif()
 
 # --- vcpkg Package Finding ---

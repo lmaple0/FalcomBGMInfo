@@ -35,6 +35,7 @@
 #include "bgm_path_utils.h"
 #include "owner_thread_subclass.h"
 #include "synchronized_snapshot.h"
+#include "toast_display.h"
 
 extern LRESULT ImGui_ImplWin32_WndProcHandler(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam); // I don't know why it doesn't compile without this even though imgui_impl_win32.h and .cpp are included.
 
@@ -1015,7 +1016,7 @@ bool RenderOverlayLocked(IDXGISwapChain* pSwapChain) {
         ImGui::SetNextWindowSize(ImVec2(400, 300), ImGuiCond_FirstUseEver);
         if (ImGui::Begin("Falcom BGM Info Settings", &showMenu)) {
             ImGui::Checkbox("Ignore Cooldown (Always Show)", &config.ignoreCooldown);
-            ImGui::Checkbox("Show Japanese Name", &config.showJapanese);
+            ImGui::Checkbox("Show English Name", &config.showJapanese);
             ImGui::SliderFloat("Toast Duration", &config.toastDuration, 1.0f, 20.0f, "%.1f seconds");
             ImGui::SliderFloat("UI Scale", &config.uiScale, 0.3f, 2.0f, "%.2f");
             
@@ -1054,17 +1055,19 @@ bool RenderOverlayLocked(IDXGISwapChain* pSwapChain) {
     {
         std::lock_guard<std::mutex> lock(g_BgmMutex);
         if ((g_toastTimer > 0.0f || g_toastCurrentX != -10000.0f) && !g_currentBgmInfo.songName.empty()) {
-            std::string line1 = g_currentBgmInfo.songName;
-            std::string line2 = "";
-            if (config.showJapanese && !g_currentBgmInfo.japaneseName.empty()) {
-                line2 = "(" + g_currentBgmInfo.japaneseName + ")";
-            }
+            const bgm_toast::ToastNames toastNames = bgm_toast::BuildToastNames(
+                g_currentBgmInfo.songName,
+                g_currentBgmInfo.japaneseName,
+                config.showJapanese
+            );
+            std::string line1 = toastNames.primary;
+            std::string line2 = toastNames.secondary;
             std::string line3 = g_currentBgmInfo.version;
             std::string line4 = "";
             if (!g_currentBgmInfo.disc.empty() || !g_currentBgmInfo.track.empty()) {
                 line4 = "Disc " + g_currentBgmInfo.disc + ", Track " + g_currentBgmInfo.track;
             }
-            std::string line5 = g_currentBgmInfo.album;
+            std::string line5 = bgm_toast::LocalizeAlbumName(g_currentBgmInfo.album);
 
             bool fontPushed = false;
             if (g_pToastFont && g_pToastFont->IsLoaded()) {

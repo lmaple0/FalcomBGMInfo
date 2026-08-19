@@ -32,6 +32,7 @@
 #include "bgm_path_utils.h"
 #include "owner_thread_subclass.h"
 #include "synchronized_snapshot.h"
+#include "toast_display.h"
 
 // =============================================================
 // CONFIGURATION SYSTEM
@@ -914,7 +915,7 @@ HRESULT WINAPI My_EndScene(IDirect3DDevice9* pDevice) {
         ImGui::SetNextWindowSize(ImVec2(400, 300), ImGuiCond_FirstUseEver);
         if (ImGui::Begin("Falcom BGM Info Settings", &showMenu)) {
             ImGui::Checkbox("Ignore Cooldown (Always Show)", &config.ignoreCooldown);
-            ImGui::Checkbox("Show Japanese Name", &config.showJapanese);
+            ImGui::Checkbox("Show English Name", &config.showJapanese);
             ImGui::SliderFloat("Toast Duration", &config.toastDuration, 1.0f, 20.0f, "%.1f seconds");
             ImGui::SliderFloat("UI Scale", &config.uiScale, 0.3f, 2.0f, "%.2f");
             int h = config.cooldownHours;
@@ -971,12 +972,18 @@ HRESULT WINAPI My_EndScene(IDirect3DDevice9* pDevice) {
         if ((g_toastTimer > 0.0f || g_toastCurrentX != -10000.0f) && !g_currentBgmInfo.songName.empty()) {
             bool fP = false;
             if (g_pToastFont && g_pToastFont->IsLoaded()) { ImGui::PushFont(g_pToastFont); fP = true; }
-            ImVec2 s1 = ImGui::CalcTextSize(g_currentBgmInfo.songName.c_str());
+            const bgm_toast::ToastNames toastNames = bgm_toast::BuildToastNames(
+                g_currentBgmInfo.songName,
+                g_currentBgmInfo.japaneseName,
+                config.showJapanese
+            );
+            const std::string localizedAlbum = bgm_toast::LocalizeAlbumName(g_currentBgmInfo.album);
+            ImVec2 s1 = ImGui::CalcTextSize(toastNames.primary.c_str());
             float LH = s1.y > 0 ? s1.y : (28.0f * UI);
             std::string dt = (!g_currentBgmInfo.disc.empty() || !g_currentBgmInfo.track.empty()) ? "Disc " + g_currentBgmInfo.disc + ", Track " + g_currentBgmInfo.track : "";
-            ImVec2 s2 = (config.showJapanese && !g_currentBgmInfo.japaneseName.empty()) ? ImGui::CalcTextSize(g_currentBgmInfo.japaneseName.c_str()) : ImVec2(0,0);
-            float TW = std::max({s1.x, s2.x, ImGui::CalcTextSize(dt.c_str()).x, ImGui::CalcTextSize(g_currentBgmInfo.album.c_str()).x});
-            int LC = 0; if (!g_currentBgmInfo.songName.empty()) LC++; if (config.showJapanese && !g_currentBgmInfo.japaneseName.empty()) LC++; if (!dt.empty()) LC++; if (!g_currentBgmInfo.album.empty()) LC++;
+            ImVec2 s2 = toastNames.secondary.empty() ? ImVec2(0,0) : ImGui::CalcTextSize(toastNames.secondary.c_str());
+            float TW = std::max({s1.x, s2.x, ImGui::CalcTextSize(dt.c_str()).x, ImGui::CalcTextSize(localizedAlbum.c_str()).x});
+            int LC = 0; if (!toastNames.primary.empty()) LC++; if (!toastNames.secondary.empty()) LC++; if (!dt.empty()) LC++; if (!localizedAlbum.empty()) LC++;
             float TH = LH * (float)LC + (LH * 0.2f * (LC - 1)), TTH = TH + (TY * 2.0f), NIW = TTH, BW = TW + (TX * 2.0f), TTW = NIW + BW;
             float target = io.DisplaySize.x - TTW - SP; if (target < SP) target = SP;
             if (g_toastCurrentX == -10000.0f) g_toastCurrentX = io.DisplaySize.x + SP;
@@ -998,10 +1005,10 @@ HRESULT WINAPI My_EndScene(IDirect3DDevice9* pDevice) {
                 auto DrawLine = [&](const std::string& s, ImU32 col) {
                     if (!s.empty()) { dl->AddText(ImVec2(p_box.x + TX, cY), col, s.c_str()); cY += LH * 1.2f; }
                 };
-                DrawLine(g_currentBgmInfo.songName, IM_COL32_WHITE);
-                if (config.showJapanese) DrawLine(g_currentBgmInfo.japaneseName, IM_COL32(200, 200, 200, 255));
+                DrawLine(toastNames.primary, IM_COL32_WHITE);
+                DrawLine(toastNames.secondary, IM_COL32(200, 200, 200, 255));
                 DrawLine(dt, IM_COL32(180, 180, 180, 255));
-                DrawLine(g_currentBgmInfo.album, IM_COL32(180, 180, 180, 255));
+                DrawLine(localizedAlbum, IM_COL32(180, 180, 180, 255));
             }
             if (fP) ImGui::PopFont();
         }
