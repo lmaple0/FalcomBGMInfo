@@ -6,7 +6,8 @@
 #include <psapi.h>
 #include "universal_proxy_x64.h"
 #include <d3d11.h>
-#pragma comment(lib, "d3d11.lib")
+#include <dxgi.h>
+#include <dxgi1_2.h>
 #include <DDSTextureLoader.h>
 #include <DirectXTex.h>
 
@@ -472,6 +473,27 @@ typedef HRESULT(WINAPI* PFN_PRESENT)(IDXGISwapChain* pSwapChain, UINT SyncInterv
 static PFN_PRESENT g_pfnOriginalPresent = nullptr;
 typedef HRESULT(WINAPI* PFN_RESIZEBUFFERS)(IDXGISwapChain* pSwapChain, UINT BufferCount, UINT Width, UINT Height, DXGI_FORMAT NewFormat, UINT SwapChainFlags);
 static PFN_RESIZEBUFFERS g_pfnOriginalResizeBuffers = nullptr;
+typedef HRESULT(WINAPI* PFN_CREATEDXGIFACTORY)(REFIID, void**);
+typedef HRESULT(WINAPI* PFN_CREATEDXGIFACTORY1)(REFIID, void**);
+typedef HRESULT(WINAPI* PFN_CREATEDXGIFACTORY2)(UINT, REFIID, void**);
+typedef HRESULT(WINAPI* PFN_D3D11CREATEDDEVICEANDSWAPCHAIN)(
+    IDXGIAdapter*, D3D_DRIVER_TYPE, HMODULE, UINT,
+    const D3D_FEATURE_LEVEL*, UINT, UINT,
+    const DXGI_SWAP_CHAIN_DESC*, IDXGISwapChain**,
+    ID3D11Device**, D3D_FEATURE_LEVEL*, ID3D11DeviceContext**);
+typedef HRESULT(STDMETHODCALLTYPE* PFN_CREATESWAPCHAIN)(
+    IDXGIFactory*, IUnknown*, DXGI_SWAP_CHAIN_DESC*, IDXGISwapChain**);
+typedef HRESULT(STDMETHODCALLTYPE* PFN_CREATESWAPCHAINFORHWND)(
+    IDXGIFactory2*, IUnknown*, HWND, const DXGI_SWAP_CHAIN_DESC1*,
+    const DXGI_SWAP_CHAIN_FULLSCREEN_DESC*, IDXGIOutput*, IDXGISwapChain1**);
+
+static PFN_CREATEDXGIFACTORY g_pfnOriginalCreateDXGIFactory = nullptr;
+static PFN_CREATEDXGIFACTORY1 g_pfnOriginalCreateDXGIFactory1 = nullptr;
+static PFN_CREATEDXGIFACTORY2 g_pfnOriginalCreateDXGIFactory2 = nullptr;
+static PFN_D3D11CREATEDDEVICEANDSWAPCHAIN g_pfnOriginalD3D11CreateDeviceAndSwapChain = nullptr;
+static PFN_CREATESWAPCHAIN g_pfnOriginalCreateSwapChain = nullptr;
+static PFN_CREATESWAPCHAINFORHWND g_pfnOriginalCreateSwapChainForHwnd = nullptr;
+static std::atomic<bool> g_swapchainHooksInstalled = false;
 extern IMGUI_IMPL_API LRESULT ImGui_ImplWin32_WndProcHandler(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam);
 
 void ReleaseRenderTargetLocked() {
@@ -590,7 +612,7 @@ LRESULT CALLBACK WndProc(
 
     const ModConfig config = g_ModConfig.Load();
     if (uMsg == WM_KEYDOWN) {
-        if (wParam == config.menuHotkey) {
+        if (config.menuHotkey != 0 && wParam == config.menuHotkey) {
             const bool showMenu = !g_showMenu.load();
             g_showMenu = showMenu;
             {
@@ -613,7 +635,7 @@ LRESULT CALLBACK WndProc(
             }
             return 0;
         }
-        if (wParam == config.showHotkey && !g_showMenu.load()) {
+        if (config.showHotkey != 0 && wParam == config.showHotkey && !g_showMenu.load()) {
             std::lock_guard<std::mutex> lock(g_BgmMutex);
             g_toastTimer = config.toastDuration;
             g_toastCurrentX = -10000.0f;
@@ -1394,41 +1416,196 @@ void BgmWorkerThread() {
 // =============================================================
 // HOOK INITIALIZATION
 // =============================================================
-struct DxgiHookAddresses {
-    uintptr_t present = 0;
-    uintptr_t resizeBuffers = 0;
-};
-
-DxgiHookAddresses FindDxgiHookAddresses(HWND hWnd) {
-    DXGI_SWAP_CHAIN_DESC sd;
-    ZeroMemory(&sd, sizeof(sd));
-    sd.BufferCount = 2;
-    sd.BufferDesc.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
-    sd.BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT;
-    sd.OutputWindow = hWnd;
-    sd.SampleDesc.Count = 1;
-    sd.Windowed = TRUE;
-    sd.SwapEffect = DXGI_SWAP_EFFECT_DISCARD;
-
-    ID3D11Device* pDevice = nullptr;
-    IDXGISwapChain* pSwapChain = nullptr;
-
-    HRESULT hr = D3D11CreateDeviceAndSwapChain(NULL, D3D_DRIVER_TYPE_HARDWARE, NULL, 0, NULL, 0, D3D11_SDK_VERSION, &sd, &pSwapChain, &pDevice, NULL, NULL);
-
-    DxgiHookAddresses addresses;
-    if (SUCCEEDED(hr)) {
-        void** pVTable = *(void***)pSwapChain;
-        addresses.present = reinterpret_cast<uintptr_t>(pVTable[8]);
-        addresses.resizeBuffers = reinterpret_cast<uintptr_t>(pVTable[13]);
-        pSwapChain->Release();
-        pDevice->Release();
-    } else {
-        std::stringstream ss;
-        ss << "D3D11CreateDeviceAndSwapChain failed! HRESULT: 0x" << std::hex << hr;
-        Log(ss.str());
+static void HookSwapChainMethods(IDXGISwapChain* pSwapChain) {
+    if (!pSwapChain || g_swapchainHooksInstalled.load()) {
+        return;
     }
+    void** vtable = *reinterpret_cast<void***>(pSwapChain);
+    if (!vtable) {
+        return;
+    }
+    bool hookedAny = false;
+    if (!g_pfnOriginalPresent && vtable[8]) {
+        if (MH_CreateHook(vtable[8], &My_Present, reinterpret_cast<LPVOID*>(&g_pfnOriginalPresent)) == MH_OK) {
+            const MH_STATUS presentEnable = MH_EnableHook(vtable[8]);
+            if (presentEnable == MH_OK || presentEnable == MH_ERROR_ENABLED) {
+                hookedAny = true;
+                Log("Hooked IDXGISwapChain::Present on the game swap chain.");
+            }
+        } else {
+            Log("MH_CreateHook for game Present failed.");
+        }
+    }
+    if (!g_pfnOriginalResizeBuffers && vtable[13]) {
+        MH_STATUS resizeCreateStatus = MH_CreateHook(
+            vtable[13],
+            &My_ResizeBuffers,
+            reinterpret_cast<LPVOID*>(&g_pfnOriginalResizeBuffers)
+        );
+        if (resizeCreateStatus == MH_OK) {
+            MH_STATUS resizeEnableStatus = MH_EnableHook(vtable[13]);
+            if (resizeEnableStatus == MH_OK || resizeEnableStatus == MH_ERROR_ENABLED) {
+                g_canCacheRenderTarget = true;
+                hookedAny = true;
+                Log("Hooked IDXGISwapChain::ResizeBuffers on the game swap chain.");
+            }
+        }
+    }
+    if (g_pfnOriginalPresent) {
+        g_swapchainHooksInstalled = true;
+    }
+    if (hookedAny) {
+        Log("Installed DXGI swap-chain hooks without creating a dummy device.");
+    }
+}
 
-    return addresses;
+HRESULT STDMETHODCALLTYPE Hooked_CreateSwapChain(IDXGIFactory* factory, IUnknown* device, DXGI_SWAP_CHAIN_DESC* desc, IDXGISwapChain** swapChain) {
+    HRESULT hr = g_pfnOriginalCreateSwapChain(factory, device, desc, swapChain);
+    if (SUCCEEDED(hr) && swapChain && *swapChain) {
+        HookSwapChainMethods(*swapChain);
+    }
+    return hr;
+}
+
+HRESULT STDMETHODCALLTYPE Hooked_CreateSwapChainForHwnd(
+    IDXGIFactory2* factory,
+    IUnknown* device,
+    HWND hWnd,
+    const DXGI_SWAP_CHAIN_DESC1* desc,
+    const DXGI_SWAP_CHAIN_FULLSCREEN_DESC* fullscreenDesc,
+    IDXGIOutput* restrictToOutput,
+    IDXGISwapChain1** swapChain
+) {
+    HRESULT hr = g_pfnOriginalCreateSwapChainForHwnd(factory, device, hWnd, desc, fullscreenDesc, restrictToOutput, swapChain);
+    if (SUCCEEDED(hr) && swapChain && *swapChain) {
+        HookSwapChainMethods(*swapChain);
+    }
+    return hr;
+}
+
+static void HookFactoryMethods(IUnknown* factoryUnknown) {
+    if (!factoryUnknown) {
+        return;
+    }
+    IDXGIFactory* factory = nullptr;
+    if (FAILED(factoryUnknown->QueryInterface(__uuidof(IDXGIFactory), reinterpret_cast<void**>(&factory))) || !factory) {
+        return;
+    }
+    void** vtable = *reinterpret_cast<void***>(factory);
+    // IDXGIFactory::CreateSwapChain is vtable index 10
+    if (!g_pfnOriginalCreateSwapChain && vtable && vtable[10]) {
+        if (MH_CreateHook(vtable[10], &Hooked_CreateSwapChain, reinterpret_cast<LPVOID*>(&g_pfnOriginalCreateSwapChain)) == MH_OK) {
+            MH_EnableHook(vtable[10]);
+            Log("Hooked IDXGIFactory::CreateSwapChain.");
+        }
+    }
+    IDXGIFactory2* factory2 = nullptr;
+    if (SUCCEEDED(factoryUnknown->QueryInterface(__uuidof(IDXGIFactory2), reinterpret_cast<void**>(&factory2))) && factory2) {
+        void** vtable2 = *reinterpret_cast<void***>(factory2);
+        // IDXGIFactory2::CreateSwapChainForHwnd is vtable index 15
+        if (!g_pfnOriginalCreateSwapChainForHwnd && vtable2 && vtable2[15]) {
+            if (MH_CreateHook(vtable2[15], &Hooked_CreateSwapChainForHwnd, reinterpret_cast<LPVOID*>(&g_pfnOriginalCreateSwapChainForHwnd)) == MH_OK) {
+                MH_EnableHook(vtable2[15]);
+                Log("Hooked IDXGIFactory2::CreateSwapChainForHwnd.");
+            }
+        }
+        factory2->Release();
+    }
+    factory->Release();
+}
+
+HRESULT WINAPI Hooked_CreateDXGIFactory(REFIID riid, void** ppFactory) {
+    HRESULT hr = g_pfnOriginalCreateDXGIFactory(riid, ppFactory);
+    if (SUCCEEDED(hr) && ppFactory && *ppFactory) {
+        HookFactoryMethods(static_cast<IUnknown*>(*ppFactory));
+    }
+    return hr;
+}
+
+HRESULT WINAPI Hooked_CreateDXGIFactory1(REFIID riid, void** ppFactory) {
+    HRESULT hr = g_pfnOriginalCreateDXGIFactory1(riid, ppFactory);
+    if (SUCCEEDED(hr) && ppFactory && *ppFactory) {
+        HookFactoryMethods(static_cast<IUnknown*>(*ppFactory));
+    }
+    return hr;
+}
+
+HRESULT WINAPI Hooked_CreateDXGIFactory2(UINT flags, REFIID riid, void** ppFactory) {
+    HRESULT hr = g_pfnOriginalCreateDXGIFactory2(flags, riid, ppFactory);
+    if (SUCCEEDED(hr) && ppFactory && *ppFactory) {
+        HookFactoryMethods(static_cast<IUnknown*>(*ppFactory));
+    }
+    return hr;
+}
+
+HRESULT WINAPI Hooked_D3D11CreateDeviceAndSwapChain(
+    IDXGIAdapter* adapter,
+    D3D_DRIVER_TYPE driverType,
+    HMODULE software,
+    UINT flags,
+    const D3D_FEATURE_LEVEL* featureLevels,
+    UINT featureLevelsCount,
+    UINT sdkVersion,
+    const DXGI_SWAP_CHAIN_DESC* swapChainDesc,
+    IDXGISwapChain** swapChain,
+    ID3D11Device** device,
+    D3D_FEATURE_LEVEL* featureLevel,
+    ID3D11DeviceContext** context
+) {
+    HRESULT hr = g_pfnOriginalD3D11CreateDeviceAndSwapChain(
+        adapter, driverType, software, flags, featureLevels, featureLevelsCount,
+        sdkVersion, swapChainDesc, swapChain, device, featureLevel, context);
+    if (SUCCEEDED(hr) && swapChain && *swapChain) {
+        HookSwapChainMethods(*swapChain);
+    }
+    return hr;
+}
+
+static bool HookExport(HMODULE module, const char* name, LPVOID detour, LPVOID* original) {
+    if (!module || !original || *original) {
+        return false;
+    }
+    LPVOID target = reinterpret_cast<LPVOID>(GetProcAddress(module, name));
+    if (!target) {
+        return false;
+    }
+    MH_STATUS status = MH_CreateHook(target, detour, original);
+    if (status != MH_OK && status != MH_ERROR_ALREADY_CREATED) {
+        Log(std::string("Failed to hook export ") + name);
+        return false;
+    }
+    MH_EnableHook(target);
+    Log(std::string("Hooked export ") + name);
+    return true;
+}
+
+static void InstallGameDxgiHooks() {
+    Log("Waiting for the game to load d3d11.dll / dxgi.dll before installing overlay hooks...");
+    HMODULE d3d11 = nullptr;
+    HMODULE dxgi = nullptr;
+    for (int i = 0; i < 200; ++i) {
+        d3d11 = GetModuleHandleW(L"d3d11.dll");
+        dxgi = GetModuleHandleW(L"dxgi.dll");
+        if (d3d11 && dxgi) {
+            break;
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(50));
+    }
+    if (!d3d11) {
+        Log("d3d11.dll was not loaded by the game; skipping dummy-device fallback to avoid fighting ReShade/3DMigoto.");
+        return;
+    }
+    if (dxgi) {
+        HookExport(dxgi, "CreateDXGIFactory", reinterpret_cast<LPVOID>(&Hooked_CreateDXGIFactory), reinterpret_cast<LPVOID*>(&g_pfnOriginalCreateDXGIFactory));
+        HookExport(dxgi, "CreateDXGIFactory1", reinterpret_cast<LPVOID>(&Hooked_CreateDXGIFactory1), reinterpret_cast<LPVOID*>(&g_pfnOriginalCreateDXGIFactory1));
+        HookExport(dxgi, "CreateDXGIFactory2", reinterpret_cast<LPVOID>(&Hooked_CreateDXGIFactory2), reinterpret_cast<LPVOID*>(&g_pfnOriginalCreateDXGIFactory2));
+    }
+    HookExport(
+        d3d11,
+        "D3D11CreateDeviceAndSwapChain",
+        reinterpret_cast<LPVOID>(&Hooked_D3D11CreateDeviceAndSwapChain),
+        reinterpret_cast<LPVOID*>(&g_pfnOriginalD3D11CreateDeviceAndSwapChain)
+    );
 }
 
 void InitializeHooks() {
@@ -1468,18 +1645,9 @@ void InitializeHooks() {
     }
 
     // Don't block for the game window here; renderer initialization gets it from the active swap chain.
-    // Create a temporary window for vtable discovery
-    HWND hTempWnd = CreateWindowExA(0, "STATIC", "TempD3D11Window", 0, 0, 0, 1, 1, NULL, NULL, NULL, NULL);
-    if (!hTempWnd) {
-        Log("Failed to create temporary window for hook discovery");
-        FlushLog();
-        return;
-    }
-
     MH_STATUS mhStatus = MH_Initialize();
     if (mhStatus != MH_OK && mhStatus != MH_ERROR_ALREADY_INITIALIZED) {
         Log("MH_Initialize failed with status: " + std::to_string(mhStatus));
-        DestroyWindow(hTempWnd);
         FlushLog();
         return;
     }
@@ -1521,40 +1689,7 @@ void InitializeHooks() {
     }
 
     // Gamepad blocking removed as requested
-    DxgiHookAddresses hookAddresses = FindDxgiHookAddresses(hTempWnd);
-    DestroyWindow(hTempWnd);  // Done with temp window
-
-    if (hookAddresses.resizeBuffers) {
-        MH_STATUS resizeCreateStatus = MH_CreateHook(
-            reinterpret_cast<LPVOID>(hookAddresses.resizeBuffers),
-            &My_ResizeBuffers,
-            reinterpret_cast<LPVOID*>(&g_pfnOriginalResizeBuffers)
-        );
-        if (resizeCreateStatus == MH_OK) {
-            MH_STATUS resizeEnableStatus = MH_EnableHook(reinterpret_cast<LPVOID>(hookAddresses.resizeBuffers));
-            if (resizeEnableStatus == MH_OK || resizeEnableStatus == MH_ERROR_ENABLED) {
-                g_canCacheRenderTarget = true;
-                Log("ResizeBuffers hook enabled; render-target caching active.");
-            } else {
-                Log("ResizeBuffers hook could not be enabled; using per-frame render targets.");
-            }
-        } else {
-            Log("ResizeBuffers hook could not be created; using per-frame render targets.");
-        }
-    }
-
-    if (hookAddresses.present) {
-        std::stringstream ss;
-        ss << "FindDxgiHookAddresses successful. Present found at: 0x" << std::hex << hookAddresses.present;
-        Log(ss.str());
-        if (MH_CreateHook(reinterpret_cast<LPVOID>(hookAddresses.present), &My_Present, reinterpret_cast<LPVOID*>(&g_pfnOriginalPresent)) != MH_OK) {
-            Log("MH_CreateHook for Present failed!");
-        } else {
-            Log("MH_CreateHook for Present successful.");
-        }
-    } else {
-        Log("FindDxgiHookAddresses FAILED to find Present!");
-    }
+    InstallGameDxgiHooks();
 
     if (MH_EnableHook(MH_ALL_HOOKS) != MH_OK) {
         Log("MH_EnableHook(MH_ALL_HOOKS) failed!");
