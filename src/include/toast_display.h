@@ -106,16 +106,21 @@ struct ToastNames {
 inline ToastNames BuildToastNames(
     const std::string& englishName,
     const std::string& japaneseName,
-    bool showEnglishSubtitle
+    bool japaneseFirst,
+    bool showSecondaryLanguage
 ) {
     ToastNames names;
-    if (HasJapaneseScript(japaneseName)) {
+    const bool hasJapanese = HasJapaneseScript(japaneseName);
+    if (japaneseFirst && hasJapanese) {
         names.primary = japaneseName;
-        if (showEnglishSubtitle && !englishName.empty() && englishName != japaneseName) {
+        if (showSecondaryLanguage && !englishName.empty() && englishName != japaneseName) {
             names.secondary = "(" + englishName + ")";
         }
     } else {
         names.primary = englishName;
+        if (showSecondaryLanguage && hasJapanese) {
+            names.secondary = "(" + japaneseName + ")";
+        }
     }
     return names;
 }

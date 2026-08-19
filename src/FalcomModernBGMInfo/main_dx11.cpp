@@ -66,6 +66,7 @@ struct ModConfig {
     float toastDuration = 5.0f;
     int cooldownHours = 5;
     bool showJapanese = true;
+    bool japaneseFirst = false;
     float uiScale = 0.65f;
 };
 
@@ -177,6 +178,7 @@ void SaveConfig() {
             out << YAML::Key << "ToastDuration" << YAML::Value << config.toastDuration;
             out << YAML::Key << "CooldownHours" << YAML::Value << config.cooldownHours;
             out << YAML::Key << "ShowJapanese" << YAML::Value << config.showJapanese;
+            out << YAML::Key << "JapaneseFirst" << YAML::Value << config.japaneseFirst;
             out << YAML::Key << "UIScale" << YAML::Value << config.uiScale;
             out << YAML::EndMap;
             const std::string serializedConfig = out.c_str();
@@ -213,6 +215,7 @@ void LoadConfig() {
         if (config["ToastDuration"]) loadedConfig.toastDuration = config["ToastDuration"].as<float>();
         if (config["CooldownHours"]) loadedConfig.cooldownHours = config["CooldownHours"].as<int>();
         if (config["ShowJapanese"]) loadedConfig.showJapanese = config["ShowJapanese"].as<bool>();
+        if (config["JapaneseFirst"]) loadedConfig.japaneseFirst = config["JapaneseFirst"].as<bool>();
         if (config["UIScale"]) loadedConfig.uiScale = config["UIScale"].as<float>();
         g_ModConfig.Store(loadedConfig);
         Log("Config loaded from: " + path);
@@ -1016,7 +1019,8 @@ bool RenderOverlayLocked(IDXGISwapChain* pSwapChain) {
         ImGui::SetNextWindowSize(ImVec2(400, 300), ImGuiCond_FirstUseEver);
         if (ImGui::Begin("Falcom BGM Info Settings", &showMenu)) {
             ImGui::Checkbox("Ignore Cooldown (Always Show)", &config.ignoreCooldown);
-            ImGui::Checkbox("Show English Name", &config.showJapanese);
+            ImGui::Checkbox("Japanese First", &config.japaneseFirst);
+            ImGui::Checkbox(config.japaneseFirst ? "Show English Name###ShowSecondary" : "Show Japanese Name###ShowSecondary", &config.showJapanese);
             ImGui::SliderFloat("Toast Duration", &config.toastDuration, 1.0f, 20.0f, "%.1f seconds");
             ImGui::SliderFloat("UI Scale", &config.uiScale, 0.3f, 2.0f, "%.2f");
             
@@ -1058,6 +1062,7 @@ bool RenderOverlayLocked(IDXGISwapChain* pSwapChain) {
             const bgm_toast::ToastNames toastNames = bgm_toast::BuildToastNames(
                 g_currentBgmInfo.songName,
                 g_currentBgmInfo.japaneseName,
+                config.japaneseFirst,
                 config.showJapanese
             );
             std::string line1 = toastNames.primary;
@@ -1067,7 +1072,9 @@ bool RenderOverlayLocked(IDXGISwapChain* pSwapChain) {
             if (!g_currentBgmInfo.disc.empty() || !g_currentBgmInfo.track.empty()) {
                 line4 = "Disc " + g_currentBgmInfo.disc + ", Track " + g_currentBgmInfo.track;
             }
-            std::string line5 = bgm_toast::LocalizeAlbumName(g_currentBgmInfo.album);
+            std::string line5 = config.japaneseFirst
+                ? bgm_toast::LocalizeAlbumName(g_currentBgmInfo.album)
+                : g_currentBgmInfo.album;
 
             bool fontPushed = false;
             if (g_pToastFont && g_pToastFont->IsLoaded()) {
